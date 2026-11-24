@@ -718,6 +718,22 @@ agent home's settings. That gets around a decision your organisation made delibe
 | `config/presets.json` | yes | named SLURM size presets for `hpc-agent-submit --preset` |
 | `config/agent-CLAUDE.md.template` | yes | template for a repository's `CLAUDE.md` with project notes (data, environments, conventions) |
 
+### Letting an agent see your SLURM jobs
+
+There is no SLURM inside the container. With `--slurm-snapshot DIR` (absolute), the launcher runs
+`bin/slurm-snapshot` on the host side for as long as the container runs. Every 5 minutes it writes
+the output of read-only queries for your user into `DIR`: `squeue.tsv` (queued and running jobs),
+`steps.tsv` (job steps with their own time limits), `sacct.tsv` (jobs and steps of the last
+3 days, including ended ones), `status.txt` (snapshot time and each query's exit code or error)
+and `events.tsv` (one line per job or step state change). `DIR` is mounted read-only unless a
+bind already covers it, and the briefing tells the agent where it is. The loop stops with the
+launch.
+
+`DIR` stays small: the snapshot files are overwritten each cycle, and change-log lines older than
+14 days are dropped (`--keep-days`). The script also runs on its own, e.g.
+`bin/slurm-snapshot --once DIR` on a login node. It only reads; it cannot submit, change or
+cancel jobs. Status: tested only with stub SLURM commands so far, not yet on a cluster.
+
 ### Telling the agent about its environment
 
 The agent does not know by itself that it is in a container on a cluster. The things that
@@ -826,6 +842,7 @@ singularity build --fakeroot \
 | `bin/inner.sh` | inside container | the non-interactive entrypoint: runs the task headless or starts Remote Control, then parses cost and writes `REPORT.md` |
 | `bin/claude-shellrc` | inside container | the interactive entrypoint's rcfile: wraps `claude`/`codex` to skip permission prompts and adds `claude-rc` |
 | `bin/notify.sh` | compute node | sends the completion email after a submitted run |
+| `bin/slurm-snapshot` | host side, login or compute node | with `--slurm-snapshot`: read-only `squeue`/`sacct` snapshots into a directory the agent mounts |
 
 The `--interactive` and headless paths diverge at the end of `hpc-agent-run`: interactive
 starts `bash --rcfile bin/claude-shellrc`, headless starts `bin/inner.sh` (both addressed through

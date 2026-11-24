@@ -73,6 +73,11 @@ OPTIONS
                               4 hours of that session).
   --rc-session-id ID          With --remote-control: reattach to a specific Remote Control session
                               by ID ('claude remote-control --session-id ID').
+  --slurm-snapshot DIR        Write read-only snapshots of your SLURM jobs (squeue, sacct, a change
+                              log) into DIR every 5 min while this launch runs, and mount DIR
+                              read-only if it is not already mounted, so the agent can see job
+                              states, step limits and ended jobs. Needs SLURM on the host side.
+                              DIR must be absolute. See bin/slurm-snapshot.
   -h, --help                  Show this help
 
 Task resolution order (highest priority first):
@@ -157,6 +162,7 @@ REMOTE_CONTROL=false
 RC_CONTINUE=false
 RC_SESSION_ID=""
 CLAUDE_LOGIN=false
+SLURM_SNAPSHOT_DIR=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -179,6 +185,7 @@ while [[ $# -gt 0 ]]; do
         --rc-continue)       RC_CONTINUE=true;         shift ;;
         --rc-session-id)     RC_SESSION_ID="$2";       shift 2 ;;
         --claude-login)      CLAUDE_LOGIN=true;        shift ;;
+        --slurm-snapshot)    SLURM_SNAPSHOT_DIR="$2";  shift 2 ;;
         --gpu)               GPU=true;                 shift ;;
         --gpu-type)          shift 2 ;;  # consumed by hpc-agent-submit, ignored here
         --interactive)       INTERACTIVE=true;         shift ;;
@@ -642,6 +649,24 @@ for _file in ${BIND_FILES[@]+"${BIND_FILES[@]}"}; do
     done < "$_file"
 done
 
+# SLURM snapshot directory: written on the host side (started further below), read by the
+# agent. Mounted read-only unless a bind already covers it (e.g. it is inside the workspace).
+if [[ -n "$SLURM_SNAPSHOT_DIR" ]]; then
+    [[ "$SLURM_SNAPSHOT_DIR" == /* ]] || { echo "ERROR: --slurm-snapshot needs an absolute path, got '$SLURM_SNAPSHOT_DIR'" >&2; exit 1; }
+    mkdir -p "$SLURM_SNAPSHOT_DIR" || exit 1
+    SLURM_SNAPSHOT_DIR=$(realpath -- "$SLURM_SNAPSHOT_DIR")
+    _covered=false
+    for _d in "${MOUNTED_DESTS[@]}"; do
+        [[ "$_d" == /home || "$_d" == /tmp ]] && continue   # container-private, not the host's
+        [[ "$SLURM_SNAPSHOT_DIR" == "$_d" || "$SLURM_SNAPSHOT_DIR" == "$_d"/* ]] && _covered=true
+    done
+    if [[ "$_covered" == false ]]; then
+        SING_BINDS+=(--bind "$SLURM_SNAPSHOT_DIR:$SLURM_SNAPSHOT_DIR:ro")
+        MOUNTED_DESTS+=("$SLURM_SNAPSHOT_DIR")
+    fi
+    echo "SLURM snapshot: $SLURM_SNAPSHOT_DIR"
+fi
+
 # Per-session briefing for the agent: the generic text from config/agent-briefing.md
 # plus the actual mount table of this run. Lands in the job scratch, i.e. at
 # /tmp/agent-briefing.md inside the container, which the agent home's CLAUDE.md imports
@@ -687,6 +712,13 @@ done
         printf 'Do not start a step that cannot finish in the remaining time; split or checkpoint it\n'
         printf 'instead. In the last %d minutes, start nothing new: commit, write the current state\n' "$_wrap"
         printf 'and next steps to the workspace, and tell the user. Until then, work normally.\n'
+    fi
+    if [[ -n "$SLURM_SNAPSHOT_DIR" ]]; then
+        printf '\n## SLURM snapshot\n\n'
+        printf 'The user'"'"'s SLURM jobs are snapshotted from outside into `%s` every 5 min while\n' "$SLURM_SNAPSHOT_DIR"
+        printf 'this session runs: `squeue.tsv`, `steps.tsv` (step time limits), `sacct.tsv` (last 3 days,\n'
+        printf 'incl. ended jobs and steps), `events.tsv` (state changes) and `status.txt` (time of the\n'
+        printf 'snapshot and any query error). Read-only: it cannot submit or cancel anything.\n'
     fi
 } > "$JOB_TMPDIR/scratch/agent-briefing.md"
 
@@ -753,8 +785,10 @@ else:
     shutil.rmtree(launch, ignore_errors=True)
 PY
 }
+SNAPSHOT_PID=""
+_stop_snapshot() { [[ -n "$SNAPSHOT_PID" ]] && kill "$SNAPSHOT_PID" 2>/dev/null; return 0; }
 # Replaces host-config.sh's EXIT trap, so remove the merged-settings temp file here too.
-trap '_sync_launch_sessions; _cleanup_settings' EXIT
+trap '_stop_snapshot; _sync_launch_sessions; _cleanup_settings' EXIT
 
 # Claude prompts for per-directory workspace trust the first time it starts in a
 # directory (Remote Control has no bypass flag for it at all); trust is keyed by path
@@ -786,6 +820,17 @@ s["skipDangerousModePermissionPrompt"] = True
 json.dump(s, open(settings, "w"), indent=2)
 PY
 echo "Trust:     pre-accepted for ${BIND_DESTS[*]}"
+
+# Host-side SLURM snapshot loop; stopped by the EXIT trap. Its own log goes next to the data.
+if [[ -n "$SLURM_SNAPSHOT_DIR" ]]; then
+    if command -v squeue >/dev/null 2>&1; then
+        "$REPO_DIR/bin/slurm-snapshot" "$SLURM_SNAPSHOT_DIR" >> "$SLURM_SNAPSHOT_DIR/snapshot.log" 2>&1 &
+        SNAPSHOT_PID=$!
+        echo "SLURM snapshot: loop started (pid $SNAPSHOT_PID)"
+    else
+        echo "WARNING: --slurm-snapshot given but squeue is not on PATH here; no snapshots" >&2
+    fi
+fi
 
 NV_FLAG=()
 [[ "$GPU" == true ]] && NV_FLAG=(--nv)

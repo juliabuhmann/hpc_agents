@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Write read-only snapshots of the user's SLURM jobs into a directory an agent can mount.
+
+Agents run in a container without SLURM. This runs on the host side (started by
+`hpc-agent-run --slurm-snapshot DIR`, or by hand) and only queries: it never submits,
+changes or cancels anything.
+
+DIR keeps only the current state plus a short change log, so it stays small:
+  squeue.tsv   jobs in the queue now            (overwritten each cycle)
+  steps.tsv    running job steps with their own time limits (overwritten)
+  sacct.tsv    jobs and steps of the last SACCT_WINDOW, incl. ended ones (overwritten)
+  status.txt   time of the snapshot, host, and the exit code / error of every query
+  events.tsv   one line per job or step state change; lines older than --keep-days dropped
+  .state.tsv   last seen state per job/step, used to compute events
+
+Not yet verified on the cluster: the query formats are pending the output of
+test_slurm/slurm_snapshot_probe.sh on a login and a compute node.
+
+Usage: slurm-snapshot [--once] [--interval SECONDS] [--keep-days N] DIR
+"""
+import argparse
+import datetime
+import getpass
+import os
+import socket
+import subprocess
+import sys
+import time
+
+SACCT_WINDOW = "now-3days"   # how far back sacct.tsv reaches; also bounds its size
+QUERY_TIMEOUT = 60           # seconds per query; a hung slurmdbd must not stall the loop
+
+SQUEUE_FIELDS = ["JobID", "Name", "State", "Elapsed", "TimeLimit", "EndTime",
+                 "Nodes", "CPUs", "TRES_per_node", "Reason"]
+SQUEUE_FMT = "%i|%j|%T|%M|%l|%e|%N|%C|%b|%R"
+STEP_FIELDS = ["StepID", "Name", "Elapsed", "TimeLimit", "Nodes"]
+STEP_FMT = "%i|%j|%M|%l|%N"
+SACCT_FIELDS = ["JobID", "JobName", "State", "ExitCode", "Start", "End", "Elapsed",
+                "Timelimit", "AllocCPUS", "AllocTRES", "NodeList"]
+
+
+def now():
+    return datetime.datetime.now().astimezone()
+
+
+def run(cmd):
+    """Return (exit code, stdout, stderr); never raises."""
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=QUERY_TIMEOUT)
+        return p.returncode, p.stdout, p.stderr.strip()
+    except FileNotFoundError:
+        return 127, "", f"{cmd[0]}: command not found"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timed out after {QUERY_TIMEOUT} s"
+
+
+def write_atomic(path, text):
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def rows(out):
+    return [line.split("|") for line in out.splitlines() if line.strip()]
+
+
+def tsv(header, table):
+    return "\t".join(header) + "\n" + "".join("\t".join(r) + "\n" for r in table)
+
+
+def read_state(path):
+    state = {}
+    if os.path.exists(path):
+        with open(path) as f:
+            for line in f:
+                key, _, val = line.rstrip("\n").partition("\t")
+                state[key] = val
+    return state
+
+
+def prune_events(path, keep_days, t):
+    """Drop event lines older than keep_days (the cleaning step)."""
+    if not os.path.exists(path):
+        return
+    cutoff = (t - datetime.timedelta(days=keep_days)).isoformat(timespec="seconds")
+    with open(path) as f:
+        lines = f.readlines()
+    header, body = lines[:1], lines[1:]
+    kept = [l for l in body if l.split("\t", 1)[0] >= cutoff]   # ISO times sort as text
+    if len(kept) != len(body):
+        write_atomic(path, "".join(header + kept))
+
+
+def cycle(out_dir, keep_days, user):
+    t = now()
+    stamp = t.isoformat(timespec="seconds")
+    status = [f"time\t{stamp}", f"host\t{socket.gethostname()}", f"user\t{user}"]
+
+    rc, out, err = run(["squeue", "-u", user, "-h", "-o", SQUEUE_FMT])
+    status.append(f"squeue\texit={rc}\t{err}")
+    squeue_ok = rc == 0
+    jobs = rows(out) if squeue_ok else []
+    if squeue_ok:
+        write_atomic(os.path.join(out_dir, "squeue.tsv"), tsv(SQUEUE_FIELDS, jobs))
+
+    rc, out, err = run(["squeue", "-u", user, "-h", "--steps", "-o", STEP_FMT])
+    status.append(f"steps\texit={rc}\t{err}")
+    if rc == 0:
+        write_atomic(os.path.join(out_dir, "steps.tsv"), tsv(STEP_FIELDS, rows(out)))
+
+    rc, out, err = run(["sacct", "-u", user, "-S", SACCT_WINDOW, "-P", "-n",
+                        "--format=" + ",".join(SACCT_FIELDS)])
+    status.append(f"sacct\texit={rc}\t{err}")
+    sacct_ok = rc == 0
+    acct = rows(out) if sacct_ok else []
+    if sacct_ok:
+        write_atomic(os.path.join(out_dir, "sacct.tsv"), tsv(SACCT_FIELDS, acct))
+
+    # Current state per job/step. sacct knows ended jobs and steps; squeue is fresher for
+    # queued/running jobs and still works when the accounting database is down.
+    current = {}
+    for r in acct:
+        if len(r) >= 3:
+            current[r[0]] = f"{r[2]}\t{r[1]}\t{r[10] if len(r) > 10 else ''}"
+    for r in jobs:
+        if len(r) >= 7:
+            current[r[0]] = f"{r[2]}\t{r[1]}\t{r[6]}"
+
+    state_path = os.path.join(out_dir, ".state.tsv")
+    events_path = os.path.join(out_dir, "events.tsv")
+    previous = read_state(state_path)
+    events = []
+    for key, val in sorted(current.items()):
+        if key.endswith((".batch", ".extern")):   # covered by the job's own state
+            continue
+        old = previous.get(key, "").split("\t", 1)[0]
+        new_state, name, node = val.split("\t")
+        if old != new_state:
+            events.append([stamp, key, name, old or "-", new_state, node])
+    # Ids that left both squeue and the sacct window are dropped without an event. If a
+    # query failed, previous states are kept, so a job that vanished from squeue while
+    # the accounting database is down is not mistaken for gone.
+    if sacct_ok and squeue_ok:
+        merged = current
+    else:
+        merged = dict(previous)
+        merged.update(current)
+    if events:
+        new_file = not os.path.exists(events_path)
+        with open(events_path, "a") as f:
+            if new_file:
+                f.write("time\tid\tname\told_state\tnew_state\tnodes\n")
+            f.write("".join("\t".join(e) + "\n" for e in events))
+    write_atomic(state_path, "".join(f"{k}\t{v}\n" for k, v in sorted(merged.items())))
+    prune_events(events_path, keep_days, t)
+    write_atomic(os.path.join(out_dir, "status.txt"), "\n".join(status) + "\n")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("dir")
+    ap.add_argument("--interval", type=int, default=300,
+                    help="seconds between snapshots (default 300; keep it gentle on slurmctld)")
+    ap.add_argument("--keep-days", type=float, default=14,
+                    help="drop change-log lines older than this (default 14)")
+    ap.add_argument("--once", action="store_true", help="take one snapshot and exit")
+    a = ap.parse_args()
+    if a.interval < 60:
+        sys.exit("ERROR: --interval below 60 s would poll the scheduler too often")
+    os.makedirs(a.dir, exist_ok=True)
+    user = os.environ.get("USER") or getpass.getuser()
+    while True:
+        try:
+            cycle(a.dir, a.keep_days, user)
+        except Exception as e:   # keep the loop alive; the error is visible in status.txt
+            write_atomic(os.path.join(a.dir, "status.txt"),
+                         f"time\t{now().isoformat(timespec='seconds')}\nerror\t{e!r}\n")
+        if a.once:
+            break
+        time.sleep(a.interval)
+
+
+if __name__ == "__main__":
+    main()
