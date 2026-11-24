@@ -279,6 +279,10 @@ Relative entries resolve against the file's directory, so `.` is the repo itself
 the same destination wins, so `--extra-bind /…/mydata` makes a read-only entry writable for one
 run. Missing sources and malformed lines are errors, reported with the file name.
 
+A flag for a path the launcher mounts itself (this repo, the workspace, `--ref`, the host conda
+and cache dirs) is an error: the second mount would be listed in the briefing but shadowed by the
+first. In particular this repo is always read-only; to let an agent work on it, give it a clone.
+
 **Directories appear at their host path inside the container.** That is the default and the point:
 an absolute path, a shebang, a conda prefix or a SLURM script the agent writes inside is valid
 outside, so you never translate paths. `SRC:DEST` is still accepted for the rare case where you
