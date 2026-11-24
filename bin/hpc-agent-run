@@ -209,6 +209,13 @@ esac
 
 # Site modules first: on some clusters the container runtime itself is a module.
 _load_site_modules
+# SLURM client tools for the host-side queries (job end time, --slurm-snapshot). A shell
+# that reached the node without a login environment can lack them on PATH; the site
+# profile's "slurm_bin_dir" names where they are.
+if ! command -v squeue >/dev/null 2>&1; then
+    _slurm_bin=$(_site "s.get('slurm_bin_dir') or ''")
+    [[ -n "$_slurm_bin" && -x "$_slurm_bin/squeue" ]] && PATH="$_slurm_bin:$PATH"
+fi
 if ! command -v "$CONTAINER_CMD" >/dev/null 2>&1; then
     echo "ERROR: container command '$CONTAINER_CMD' not found (site '$(_site "s['name']")')." >&2
     echo "       Check \"modules\" and \"container_cmd\" in config/sites/$(_site "s['name']").json." >&2
@@ -828,7 +835,8 @@ if [[ -n "$SLURM_SNAPSHOT_DIR" ]]; then
         SNAPSHOT_PID=$!
         echo "SLURM snapshot: loop started (pid $SNAPSHOT_PID)"
     else
-        echo "WARNING: --slurm-snapshot given but squeue is not on PATH here; no snapshots" >&2
+        echo "WARNING: --slurm-snapshot given but squeue is not on PATH here and no usable" >&2
+        echo "         \"slurm_bin_dir\" in the site profile; no snapshots" >&2
     fi
 fi
 
