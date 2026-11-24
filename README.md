@@ -732,7 +732,8 @@ launch.
 `DIR` stays small: the snapshot files are overwritten each cycle, and change-log lines older than
 14 days are dropped (`--keep-days`). The script also runs on its own, e.g.
 `bin/slurm-snapshot --once DIR` on a login node. It only reads; it cannot submit, change or
-cancel jobs. Status: tested only with stub SLURM commands so far, not yet on a cluster.
+cancel jobs. Status: the queries are checked on Euler, on a login node and inside a job; the loop
+started by the launcher is not yet tested there.
 
 ### Telling the agent about its environment
 

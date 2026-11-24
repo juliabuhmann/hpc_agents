@@ -13,8 +13,9 @@ DIR keeps only the current state plus a short change log, so it stays small:
   events.tsv   one line per job or step state change; lines older than --keep-days dropped
   .state.tsv   last seen state per job/step, used to compute events
 
-Not yet verified on the cluster: the query formats are pending the output of
-test_slurm/slurm_snapshot_probe.sh on a login and a compute node.
+Checked on Euler (2026-11-24): every query runs on a login node and inside a job step,
+0.02-2 s each (test_slurm/slurm_snapshot_probe.sh). The loop started by hpc-agent-run is
+not yet tested on the cluster.
 
 Usage: slurm-snapshot [--once] [--interval SECONDS] [--keep-days N] DIR
 """
