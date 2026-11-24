@@ -297,6 +297,7 @@ What the agent can reach, and nothing else:
 | your binds | per flag | whatever you passed above, at the same paths |
 | host conda envs | **ro** | from `conda_envs_dir` in settings; usable, not modifiable |
 | host conda pkgs, pixi home, cache dir | rw | from settings; shared caches so nothing lands under the quota-limited home |
+| shared dir | **ro** | from `shared_dir` in settings; one copy of weights and databases (rw with `--shared-rw`) |
 | this repo | **ro** | the launcher scripts — the agent cannot edit what constrains it |
 | `/home` | rw | the agent home `home-claude/`: login, settings, transcripts. One persistent directory shared by every container. **Not** your home |
 | `/tmp` | rw | node-local scratch, discarded when the job ends |
@@ -579,6 +580,7 @@ Four optional settings bind the host's tool directories into the container at th
 | `conda_pkgs_dir` | rw | conda/mamba reuse the host package cache instead of re-downloading into `/tmp` |
 | `pixi_home` | rw | the host's `pixi` binary is on `PATH`, and its `config.toml` there (cache root, `detached-environments`) applies, so `pixi install` in a bound repo puts the env where it goes on the host |
 | `cache_dir` | rw | `XDG_CACHE_HOME` (pip, uv, torch, Hugging Face) and `CUDA_CACHE_PATH` point here |
+| `shared_dir` | **ro** | one shared copy of model weights, databases and prepared data, listed in its `CATALOGUE.md`. The briefing tells agents to use it, and to ask for new items via `SHARED_REQUESTS.md` in their workspace instead of copying them in. `--shared-rw` mounts it read-write, for whoever copies approved items in |
 
 `CONDA_ENVS_DIRS` is `<workspace>/conda_envs:<conda_envs_dir>:/opt/conda/envs`: new environments
 land in the project workspace, at a path that exists on the host, so an env built by the agent
@@ -709,7 +711,7 @@ agent home's settings. That gets around a decision your organisation made delibe
 
 | File | Tracked | Holds |
 |---|---|---|
-| `config/settings.json` | yes | committed defaults: image path, workspace dirs, host tool dirs (`conda_envs_dir`, `conda_pkgs_dir`, `pixi_home`, `cache_dir`), `agent_home_dir` (where `home-claude/` lives; null = this repo), git identity, SLURM sizes, per-agent model/budget/auth |
+| `config/settings.json` | yes | committed defaults: image path, workspace dirs, host tool dirs (`conda_envs_dir`, `conda_pkgs_dir`, `pixi_home`, `cache_dir`, `shared_dir`), `agent_home_dir` (where `home-claude/` lives; null = this repo), git identity, SLURM sizes, per-agent model/budget/auth |
 | `config/sites/<site>.json` | yes | cluster profile selected by `"site"`: modules to load, container command, CPU/GPU partitions, GPU request style, max wall time, mail domain, preset overrides. Tweak single keys with `"site_overrides"` in settings |
 | `config/settings.local.json` | no | your overrides; merged over `settings.json` **shallowly** (a top-level key replaces the whole block) |
 | `config/secrets.env` | no | template for credentials |

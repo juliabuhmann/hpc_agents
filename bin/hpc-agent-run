@@ -78,6 +78,9 @@ OPTIONS
                               read-only if it is not already mounted, so the agent can see job
                               states, step limits and ended jobs. Needs SLURM on the host side.
                               DIR must be absolute. See bin/slurm-snapshot.
+  --shared-rw                 Mount the shared weights/data directory (shared_dir in settings)
+                              read-write instead of read-only. For the coordinator that copies
+                              approved items into it; other agents only read it.
   -h, --help                  Show this help
 
 Task resolution order (highest priority first):
@@ -133,6 +136,9 @@ HOST_CONDA_ENVS_DIR=$(_setting "s.get('conda_envs_dir') or ''")
 HOST_CONDA_PKGS_DIR=$(_setting "s.get('conda_pkgs_dir') or ''")
 HOST_PIXI_HOME=$(_setting "s.get('pixi_home') or ''")
 HOST_CACHE_DIR=$(_setting "s.get('cache_dir') or ''")
+# One shared copy of model weights and databases, read-only for agents (--shared-rw for
+# the one that maintains it). Its CATALOGUE.md lists what is there.
+HOST_SHARED_DIR=$(_setting "s.get('shared_dir') or ''")
 # Where the persistent agent homes (home-claude/, home-codex/) live; null = this repo.
 AGENT_HOME_DIR=$(_setting "s.get('agent_home_dir') or ''")
 # Commit identity for the agent. An identity, not a credential: no push token exists in
@@ -163,6 +169,7 @@ RC_CONTINUE=false
 RC_SESSION_ID=""
 CLAUDE_LOGIN=false
 SLURM_SNAPSHOT_DIR=""
+SHARED_MODE=ro
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -186,6 +193,7 @@ while [[ $# -gt 0 ]]; do
         --rc-session-id)     RC_SESSION_ID="$2";       shift 2 ;;
         --claude-login)      CLAUDE_LOGIN=true;        shift ;;
         --slurm-snapshot)    SLURM_SNAPSHOT_DIR="$2";  shift 2 ;;
+        --shared-rw)         SHARED_MODE=rw;           shift ;;
         --gpu)               GPU=true;                 shift ;;
         --gpu-type)          shift 2 ;;  # consumed by hpc-agent-submit, ignored here
         --interactive)       INTERACTIVE=true;         shift ;;
@@ -534,6 +542,11 @@ _host_dir_bind "$HOST_CONDA_ENVS_DIR" ro "conda envs"
 _host_dir_bind "$HOST_CONDA_PKGS_DIR" rw "conda pkgs"
 _host_dir_bind "$HOST_PIXI_HOME"      rw "pixi home"
 _host_dir_bind "$HOST_CACHE_DIR"      rw "cache dir"
+if [[ "$SHARED_MODE" == rw && -z "$HOST_SHARED_DIR" ]]; then
+    echo "ERROR: --shared-rw needs shared_dir in settings" >&2
+    exit 1
+fi
+_host_dir_bind "$HOST_SHARED_DIR" "$SHARED_MODE" "shared dir"
 
 # Turn a bind SPEC into a singularity --bind value.
 #   SPEC = SRC[:DEST][:ro|rw],  $2 = default mode when SPEC omits one,
@@ -726,6 +739,21 @@ fi
         printf 'this session runs: `squeue.tsv`, `steps.tsv` (step time limits), `sacct.tsv` (last 3 days,\n'
         printf 'incl. ended jobs and steps), `events.tsv` (state changes) and `status.txt` (time of the\n'
         printf 'snapshot and any query error). Read-only: it cannot submit or cancel anything.\n'
+    fi
+    if [[ -n "$HOST_SHARED_DIR" && -d "$HOST_SHARED_DIR" ]]; then
+        printf '\n## Shared weights and data\n\n'
+        printf '`%s` (%s) holds one shared copy of model weights, databases and other data;\n' "$HOST_SHARED_DIR" "$SHARED_MODE"
+        printf '`%s/CATALOGUE.md` lists what is there. Before downloading weights or data, or building a\n' "$HOST_SHARED_DIR"
+        printf 'large environment, check the catalogue and the user'"'"'s conda envs, and use what exists.\n'
+        if [[ "$SHARED_MODE" == ro ]]; then
+            printf 'If you create or download something other projects could reuse, do not copy it there\n'
+            printf 'yourself: append a request to `SHARED_REQUESTS.md` in your workspace (path, size, what it\n'
+            printf 'is, source or command that made it, why it is useful) and tell the user. It is copied\n'
+            printf 'over only after the user approves it.\n'
+        else
+            printf 'You may write here, but only items the user approved: copy them in, then update the\n'
+            printf 'catalogue.\n'
+        fi
     fi
 } > "$JOB_TMPDIR/scratch/agent-briefing.md"
 

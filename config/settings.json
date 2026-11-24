@@ -9,6 +9,7 @@
   "conda_pkgs_dir": null,
   "pixi_home": null,
   "cache_dir": null,
+  "shared_dir": null,
   "agent_home_dir": null,
   "git_user_name": "hpc-agent",
   "git_user_email": "hpc-agent@noreply.invalid",
