@@ -114,7 +114,8 @@ def cycle(out_dir, keep_days, user):
                         "--format=" + ",".join(SACCT_FIELDS)])
     status.append(f"sacct\texit={rc}\t{err}")
     sacct_ok = rc == 0
-    acct = rows(out) if sacct_ok else []
+    # .extern steps only mirror the job; dropping them shrinks the file by about a third.
+    acct = [r for r in rows(out) if not r[0].endswith(".extern")] if sacct_ok else []
     if sacct_ok:
         write_atomic(os.path.join(out_dir, "sacct.tsv"), tsv(SACCT_FIELDS, acct))
 
@@ -130,9 +131,14 @@ def cycle(out_dir, keep_days, user):
 
     state_path = os.path.join(out_dir, ".state.tsv")
     events_path = os.path.join(out_dir, "events.tsv")
+    first_run = not os.path.exists(state_path)
     previous = read_state(state_path)
     events = []
-    for key, val in sorted(current.items()):
+    # The first run only records a baseline; listing every job of the sacct window as
+    # "new" would bury the real changes.
+    if first_run:
+        events.append([stamp, "-", "baseline", "-", f"{len(current)} jobs/steps recorded", ""])
+    for key, val in ([] if first_run else sorted(current.items())):
         if key.endswith((".batch", ".extern")):   # covered by the job's own state
             continue
         old = previous.get(key, "").split("\t", 1)[0]
