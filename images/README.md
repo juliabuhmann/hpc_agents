@@ -13,6 +13,10 @@ This directory holds the image definition for the agent runtime.
   - the system libraries and fonts headless Chromium needs (`playwright install-deps chromium`);
     no browser itself, Playwright downloads the matching one into the shared cache
 
+- `describe-images.py` — writes `README.md` into the image directory: per image its versions,
+  features (probed inside the image), sha256, which one is current, and the change note from the
+  rebuild log below. Rerun it after every build (step 5 below).
+
 The built `.sif` files live **outside the repo**, in a project directory such as
 `/work/<project_dir>/agentic_ai/images/` on Curnagl (on Euler:
 `/cluster/project/beltrao/jbuhmann/agentic_ai/images/`). The active image is selected by the
@@ -88,6 +92,15 @@ Rollback = point `image_path` back at the previous `.sif`. No rebuild needed.
 
 Auth is **not** affected by a rebuild: the Claude login lives in `home-claude/` and Codex tokens
 in `home-codex/` (each mounted as the agent's `$HOME`) — both are outside the image.
+
+### 5. Update the image directory's README
+
+```bash
+python3 images/describe-images.py     # probes every .sif next to image_path, writes README.md there
+```
+
+Add the rebuild-log entry below first: its heading (`### <date> — \`<file>\` (<summary>)`) is
+the change note in the generated table.
 
 ## Rebuild log
 
