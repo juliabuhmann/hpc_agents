@@ -21,7 +21,9 @@ the start of every session. Codex does not; paste it there by hand.
 - **There is no SLURM inside.** `sbatch`, `squeue`, `srun` and the `module` system are not
   available. If work needs a batch job or a GPU allocation, write the job script with the
   real paths and ask the user to submit it from outside.
-- **No root.** `apt-get` cannot install anything. Use conda, pixi or uv.
+- **No root.** `apt-get` cannot install anything. Use conda, pixi or uv. The image already has
+  the system libraries headless Chromium needs: `pip install playwright` plus
+  `playwright install chromium` work, and browsers land in the shared cache.
 - **Git: commit, do not push.** There is no push credential. Commit in a read-write mount
   with the preset identity. Claude: end each commit message (not chat replies) with one `Co-Authored-By` trailer naming
   the model you are (the commit hook rejects a Claude commit without one); for Codex the hook

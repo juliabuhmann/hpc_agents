@@ -9,7 +9,9 @@ This directory holds the image definition for the agent runtime.
     versions given by the build arguments `CLAUDE_CODE_VERSION` / `CODEX_VERSION`
     (default `latest`; the versions installed are recorded in `/etc/hpc-agents-versions`)
   - Miniforge (conda + mamba) at `/opt/conda` — agents create their own envs at runtime
-  - `uv` for fast pip installs; plus `git`, `curl`, `bubblewrap`, build tools, etc.
+  - `uv` for fast pip installs; plus `git`, `curl`, `rsync`, `file`, `bubblewrap`, build tools, etc.
+  - the system libraries and fonts headless Chromium needs (`playwright install-deps chromium`);
+    no browser itself, Playwright downloads the matching one into the shared cache
 
 The built `.sif` files live **outside the repo**, in a project directory such as
 `/work/<project_dir>/agentic_ai/images/` on Curnagl (on Euler:
