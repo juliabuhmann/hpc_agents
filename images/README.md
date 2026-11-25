@@ -118,8 +118,11 @@ no script reads the versions file.
   (previous image 0.70 GB).
 - **Verified:** `/etc/hpc-agents-versions` reports `claude-code: 2.1.327`, `codex-cli 0.172.0`;
   `ldd` of the cached `chromium_headless_shell-1254` finds all libraries and it reports
-  `Google Chrome for Testing 158.0.8127.18`; `rsync` and `file` on PATH. A full Playwright
-  screenshot run inside an agent session is not yet tested.
+  `Google Chrome for Testing 158.0.8127.18`; `rsync` and `file` on PATH. Agent smoke test in
+  `harness-test` (`image_test_20261125.md`, 18/18 checks): versions, briefing and mounts, shared
+  dir read-only, shared envs import, Playwright 1.65.2 downloads Chromium 1255 into the shared
+  cache and a headless screenshot renders, git commit with trailer, no permission prompts. Not
+  tested: the commit hook rejecting a Claude commit without a trailer; Remote Control.
 
 ### 2026-10-01 — `euler-agents-20261001.sif` (Claude Code update to 2.1.286)
 
