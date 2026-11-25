@@ -9,7 +9,13 @@ This directory holds the image definition for the agent runtime.
     versions given by the build arguments `CLAUDE_CODE_VERSION` / `CODEX_VERSION`
     (default `latest`; the versions installed are recorded in `/etc/hpc-agents-versions`)
   - Miniforge (conda + mamba) at `/opt/conda` — agents create their own envs at runtime
-  - `uv` for fast pip installs; plus `git`, `curl`, `bubblewrap`, build tools, etc.
+  - `uv` for fast pip installs; plus `git`, `curl`, `rsync`, `file`, `bubblewrap`, build tools, etc.
+  - the system libraries and fonts headless Chromium needs (`playwright install-deps chromium`);
+    no browser itself, Playwright downloads the matching one into the shared cache
+
+- `describe-images.py` — writes `README.md` into the image directory: per image its versions,
+  features (probed inside the image), sha256, which one is current, and the change note from the
+  rebuild log below. Rerun it after every build (step 5 below).
 
 The built `.sif` files live **outside the repo**, in a project directory such as
 `/work/<project_dir>/agentic_ai/images/` on Curnagl (on Euler:
@@ -87,11 +93,33 @@ Rollback = point `image_path` back at the previous `.sif`. No rebuild needed.
 Auth is **not** affected by a rebuild: the Claude login lives in `home-claude/` and Codex tokens
 in `home-codex/` (each mounted as the agent's `$HOME`) — both are outside the image.
 
+### 5. Update the image directory's README
+
+```bash
+python3 images/describe-images.py     # probes every .sif next to image_path, writes README.md there
+```
+
+Add the rebuild-log entry below first: its heading (`### <date> — \`<file>\` (<summary>)`) is
+the change note in the generated table.
+
 ## Rebuild log
 
 Entries before the rename keep their original names: images were `euler-agents-*.sif`, built
 from `euler-agents.def`, with versions in `/etc/euler-agents-versions`. Those images still work;
 no script reads the versions file.
+
+### 2026-11-25 — `hpc-agents-20261125.sif` (Chromium libs, rsync, file; Claude Code 2.1.327)
+
+- **Reason:** headless Chromium (Playwright) failed in every agent with missing system libraries
+  (`libglib-2.0.so.0`, `libcups.so.2`); agents cannot apt-get. `rsync` and `file` were missing too.
+- **Change:** `npx -y playwright install-deps chromium` after the Node install; `rsync`, `file` in the
+  base apt list. No browser in the image: Playwright downloads the matching one into the shared cache.
+  Built on an Euler compute node with `--build-arg CLAUDE_CODE_VERSION` from the host; 0.91 GB
+  (previous image 0.70 GB).
+- **Verified:** `/etc/hpc-agents-versions` reports `claude-code: 2.1.327`, `codex-cli 0.172.0`;
+  `ldd` of the cached `chromium_headless_shell-1254` finds all libraries and it reports
+  `Google Chrome for Testing 158.0.8127.18`; `rsync` and `file` on PATH. A full Playwright
+  screenshot run inside an agent session is not yet tested.
 
 ### 2026-10-01 — `euler-agents-20261001.sif` (Claude Code update to 2.1.286)
 
