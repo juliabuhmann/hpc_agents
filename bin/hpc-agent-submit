@@ -55,7 +55,7 @@ OPTIONS
 Without --task / --task-file, reads the task from config/task.json.
 Additional flags (--project, --workspace, --max-budget-usd, --effort, --auth, --ref,
 --extra-bind, --extra-read-bind, --binds-file, --remote-control, --rc-continue,
---rc-session-id) are forwarded to
+--rc-session-id, --slurm-snapshot, --shared-rw) are forwarded to
 hpc-agent-run; see: hpc-agent-run --help
   --extra-bind SPEC            Bind an extra host path read-write into the container (repeatable).
   --extra-read-bind SPEC       Bind an extra host path read-only into the container (repeatable).
@@ -166,7 +166,7 @@ while [[ $# -gt 0 ]]; do
                 exit 1
             fi
             PASSTHROUGH+=("$1" "$(realpath -- "$2")"); shift 2 ;;
-        --workspace)
+        --workspace|--slurm-snapshot)
             PASSTHROUGH+=("$1" "$(realpath -m -- "$2")"); shift 2 ;;
         --preset) _apply_preset "$2"; shift 2 ;;
         --gpu) GPU=true; PASSTHROUGH+=("$1"); shift ;;

@@ -279,6 +279,10 @@ Relative entries resolve against the file's directory, so `.` is the repo itself
 the same destination wins, so `--extra-bind /…/mydata` makes a read-only entry writable for one
 run. Missing sources and malformed lines are errors, reported with the file name.
 
+A flag for a path the launcher mounts itself (this repo, the workspace, `--ref`, the host conda
+and cache dirs) is an error: the second mount would be listed in the briefing but shadowed by the
+first. In particular this repo is always read-only; to let an agent work on it, give it a clone.
+
 **Directories appear at their host path inside the container.** That is the default and the point:
 an absolute path, a shebang, a conda prefix or a SLURM script the agent writes inside is valid
 outside, so you never translate paths. `SRC:DEST` is still accepted for the rare case where you
@@ -293,6 +297,7 @@ What the agent can reach, and nothing else:
 | your binds | per flag | whatever you passed above, at the same paths |
 | host conda envs | **ro** | from `conda_envs_dir` in settings; usable, not modifiable |
 | host conda pkgs, pixi home, cache dir | rw | from settings; shared caches so nothing lands under the quota-limited home |
+| shared dir | **ro** | from `shared_dir` in settings; one copy of weights and databases (rw with `--shared-rw`) |
 | this repo | **ro** | the launcher scripts — the agent cannot edit what constrains it |
 | `/home` | rw | the agent home `home-claude/`: login, settings, transcripts. One persistent directory shared by every container. **Not** your home |
 | `/tmp` | rw | node-local scratch, discarded when the job ends |
@@ -575,6 +580,7 @@ Four optional settings bind the host's tool directories into the container at th
 | `conda_pkgs_dir` | rw | conda/mamba reuse the host package cache instead of re-downloading into `/tmp` |
 | `pixi_home` | rw | the host's `pixi` binary is on `PATH`, and its `config.toml` there (cache root, `detached-environments`) applies, so `pixi install` in a bound repo puts the env where it goes on the host |
 | `cache_dir` | rw | `XDG_CACHE_HOME` (pip, uv, torch, Hugging Face) and `CUDA_CACHE_PATH` point here |
+| `shared_dir` | **ro** | one shared copy of model weights, databases and prepared data, listed in its `CATALOGUE.md`. The briefing tells agents to use it, and to ask for new items via `SHARED_REQUESTS.md` in their workspace instead of copying them in. `--shared-rw` mounts it read-write, for whoever copies approved items in |
 
 `CONDA_ENVS_DIRS` is `<workspace>/conda_envs:<conda_envs_dir>:/opt/conda/envs`: new environments
 land in the project workspace, at a path that exists on the host, so an env built by the agent
@@ -705,7 +711,7 @@ agent home's settings. That gets around a decision your organisation made delibe
 
 | File | Tracked | Holds |
 |---|---|---|
-| `config/settings.json` | yes | committed defaults: image path, workspace dirs, host tool dirs (`conda_envs_dir`, `conda_pkgs_dir`, `pixi_home`, `cache_dir`), `agent_home_dir` (where `home-claude/` lives; null = this repo), git identity, SLURM sizes, per-agent model/budget/auth |
+| `config/settings.json` | yes | committed defaults: image path, workspace dirs, host tool dirs (`conda_envs_dir`, `conda_pkgs_dir`, `pixi_home`, `cache_dir`, `shared_dir`), `agent_home_dir` (where `home-claude/` lives; null = this repo), git identity, SLURM sizes, per-agent model/budget/auth |
 | `config/sites/<site>.json` | yes | cluster profile selected by `"site"`: modules to load, container command, CPU/GPU partitions, GPU request style, max wall time, mail domain, preset overrides. Tweak single keys with `"site_overrides"` in settings |
 | `config/settings.local.json` | no | your overrides; merged over `settings.json` **shallowly** (a top-level key replaces the whole block) |
 | `config/secrets.env` | no | template for credentials |
@@ -713,6 +719,23 @@ agent home's settings. That gets around a decision your organisation made delibe
 | `config/task.json` | yes | default task plus model/effort/budget/repo/project, used when no `--task`/`--task-file` is given |
 | `config/presets.json` | yes | named SLURM size presets for `hpc-agent-submit --preset` |
 | `config/agent-CLAUDE.md.template` | yes | template for a repository's `CLAUDE.md` with project notes (data, environments, conventions) |
+
+### Letting an agent see your SLURM jobs
+
+There is no SLURM inside the container. With `--slurm-snapshot DIR` (absolute), the launcher runs
+`bin/slurm-snapshot` on the host side for as long as the container runs. Every 5 minutes it writes
+the output of read-only queries for your user into `DIR`: `squeue.tsv` (queued and running jobs),
+`steps.tsv` (job steps with their own time limits), `sacct.tsv` (jobs and steps of the last
+3 days, including ended ones), `status.txt` (snapshot time and each query's exit code or error)
+and `events.tsv` (one line per job or step state change). `DIR` is mounted read-only unless a
+bind already covers it, and the briefing tells the agent where it is. The loop stops with the
+launch.
+
+`DIR` stays small: the snapshot files are overwritten each cycle, and change-log lines older than
+14 days are dropped (`--keep-days`). The script also runs on its own, e.g.
+`bin/slurm-snapshot --once DIR` on a login node. It only reads; it cannot submit, change or
+cancel jobs. Status: tested on Euler (queries on a login node and inside a job; the launcher's loop
+writing a snapshot every 5 minutes). Not yet tested on Curnagl.
 
 ### Telling the agent about its environment
 
@@ -822,6 +845,7 @@ singularity build --fakeroot \
 | `bin/inner.sh` | inside container | the non-interactive entrypoint: runs the task headless or starts Remote Control, then parses cost and writes `REPORT.md` |
 | `bin/claude-shellrc` | inside container | the interactive entrypoint's rcfile: wraps `claude`/`codex` to skip permission prompts and adds `claude-rc` |
 | `bin/notify.sh` | compute node | sends the completion email after a submitted run |
+| `bin/slurm-snapshot` | host side, login or compute node | with `--slurm-snapshot`: read-only `squeue`/`sacct` snapshots into a directory the agent mounts |
 
 The `--interactive` and headless paths diverge at the end of `hpc-agent-run`: interactive
 starts `bash --rcfile bin/claude-shellrc`, headless starts `bin/inner.sh` (both addressed through

@@ -73,6 +73,14 @@ OPTIONS
                               4 hours of that session).
   --rc-session-id ID          With --remote-control: reattach to a specific Remote Control session
                               by ID ('claude remote-control --session-id ID').
+  --slurm-snapshot DIR        Write read-only snapshots of your SLURM jobs (squeue, sacct, a change
+                              log) into DIR every 5 min while this launch runs, and mount DIR
+                              read-only if it is not already mounted, so the agent can see job
+                              states, step limits and ended jobs. Needs SLURM on the host side.
+                              DIR must be absolute. See bin/slurm-snapshot.
+  --shared-rw                 Mount the shared weights/data directory (shared_dir in settings)
+                              read-write instead of read-only. For the coordinator that copies
+                              approved items into it; other agents only read it.
   -h, --help                  Show this help
 
 Task resolution order (highest priority first):
@@ -128,6 +136,9 @@ HOST_CONDA_ENVS_DIR=$(_setting "s.get('conda_envs_dir') or ''")
 HOST_CONDA_PKGS_DIR=$(_setting "s.get('conda_pkgs_dir') or ''")
 HOST_PIXI_HOME=$(_setting "s.get('pixi_home') or ''")
 HOST_CACHE_DIR=$(_setting "s.get('cache_dir') or ''")
+# One shared copy of model weights and databases, read-only for agents (--shared-rw for
+# the one that maintains it). Its CATALOGUE.md lists what is there.
+HOST_SHARED_DIR=$(_setting "s.get('shared_dir') or ''")
 # Where the persistent agent homes (home-claude/, home-codex/) live; null = this repo.
 AGENT_HOME_DIR=$(_setting "s.get('agent_home_dir') or ''")
 # Commit identity for the agent. An identity, not a credential: no push token exists in
@@ -157,6 +168,8 @@ REMOTE_CONTROL=false
 RC_CONTINUE=false
 RC_SESSION_ID=""
 CLAUDE_LOGIN=false
+SLURM_SNAPSHOT_DIR=""
+SHARED_MODE=ro
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -179,6 +192,8 @@ while [[ $# -gt 0 ]]; do
         --rc-continue)       RC_CONTINUE=true;         shift ;;
         --rc-session-id)     RC_SESSION_ID="$2";       shift 2 ;;
         --claude-login)      CLAUDE_LOGIN=true;        shift ;;
+        --slurm-snapshot)    SLURM_SNAPSHOT_DIR="$2";  shift 2 ;;
+        --shared-rw)         SHARED_MODE=rw;           shift ;;
         --gpu)               GPU=true;                 shift ;;
         --gpu-type)          shift 2 ;;  # consumed by hpc-agent-submit, ignored here
         --interactive)       INTERACTIVE=true;         shift ;;
@@ -202,6 +217,13 @@ esac
 
 # Site modules first: on some clusters the container runtime itself is a module.
 _load_site_modules
+# SLURM client tools for the host-side queries (job end time, --slurm-snapshot). A shell
+# that reached the node without a login environment can lack them on PATH; the site
+# profile's "slurm_bin_dir" names where they are.
+if ! command -v squeue >/dev/null 2>&1; then
+    _slurm_bin=$(_site "s.get('slurm_bin_dir') or ''")
+    [[ -n "$_slurm_bin" && -x "$_slurm_bin/squeue" ]] && PATH="$_slurm_bin:$PATH"
+fi
 if ! command -v "$CONTAINER_CMD" >/dev/null 2>&1; then
     echo "ERROR: container command '$CONTAINER_CMD' not found (site '$(_site "s['name']")')." >&2
     echo "       Check \"modules\" and \"container_cmd\" in config/sites/$(_site "s['name']").json." >&2
@@ -520,6 +542,11 @@ _host_dir_bind "$HOST_CONDA_ENVS_DIR" ro "conda envs"
 _host_dir_bind "$HOST_CONDA_PKGS_DIR" rw "conda pkgs"
 _host_dir_bind "$HOST_PIXI_HOME"      rw "pixi home"
 _host_dir_bind "$HOST_CACHE_DIR"      rw "cache dir"
+if [[ "$SHARED_MODE" == rw && -z "$HOST_SHARED_DIR" ]]; then
+    echo "ERROR: --shared-rw needs shared_dir in settings" >&2
+    exit 1
+fi
+_host_dir_bind "$HOST_SHARED_DIR" "$SHARED_MODE" "shared dir"
 
 # Turn a bind SPEC into a singularity --bind value.
 #   SPEC = SRC[:DEST][:ro|rw],  $2 = default mode when SPEC omits one,
@@ -576,8 +603,23 @@ BIND_DESTS=("$RUN_WORKSPACE")
 # session directories get shared into the agent home (see below).
 SESSION_DESTS=("$RUN_WORKSPACE")
 
+# An explicit flag for a destination the launcher already mounts (this repo, the
+# workspace, /home, /tmp, --ref, host tool dirs) would be listed in the briefing but
+# shadowed by the first mount, e.g. a read-only repo shown as rw. Refuse it.
+_already_mounted() {
+    local d
+    for d in "${MOUNTED_DESTS[@]}"; do [[ "$d" == "$1" ]] && return 0; done
+    return 1
+}
+_refuse_remount() {
+    echo "ERROR: $1 is already mounted by the launcher; '$2' cannot mount it again." >&2
+    [[ "$1" == "$REPO_DIR" ]] && echo "       This repo is always read-only; work in a clone of it instead." >&2
+    exit 1
+}
+
 for _spec in ${EXTRA_BINDS[@]+"${EXTRA_BINDS[@]}"}; do
     _resolved=$(_resolve_bind "$_spec" rw) || exit 1
+    _already_mounted "$(cut -d: -f2 <<< "$_resolved")" && _refuse_remount "$(cut -d: -f2 <<< "$_resolved")" "--extra-bind $_spec"
     SING_BINDS+=(--bind "$_resolved")
     BIND_DESTS+=("$(cut -d: -f2 <<< "$_resolved")")
     MOUNTED_DESTS+=("$(cut -d: -f2 <<< "$_resolved")")
@@ -586,6 +628,7 @@ for _spec in ${EXTRA_BINDS[@]+"${EXTRA_BINDS[@]}"}; do
 done
 for _spec in ${EXTRA_READ_BINDS[@]+"${EXTRA_READ_BINDS[@]}"}; do
     _resolved=$(_resolve_bind "$_spec" ro strict) || exit 1
+    _already_mounted "$(cut -d: -f2 <<< "$_resolved")" && _refuse_remount "$(cut -d: -f2 <<< "$_resolved")" "--extra-read-bind $_spec"
     SING_BINDS+=(--bind "$_resolved")
     BIND_DESTS+=("$(cut -d: -f2 <<< "$_resolved")")
     MOUNTED_DESTS+=("$(cut -d: -f2 <<< "$_resolved")")
@@ -614,9 +657,7 @@ for _file in ${BIND_FILES[@]+"${BIND_FILES[@]}"}; do
         esac
         _resolved=$(_resolve_bind "$_src$_rest" ro) || { echo "       (in $_file)" >&2; exit 1; }
         _dest=$(cut -d: -f2 <<< "$_resolved")
-        _dup=false
-        for _d in "${MOUNTED_DESTS[@]}"; do [[ "$_d" == "$_dest" ]] && _dup=true; done
-        if [[ "$_dup" == true ]]; then
+        if _already_mounted "$_dest"; then
             echo "Binds file: $_dest is already mounted, skipping this entry"
             continue
         fi
@@ -627,6 +668,24 @@ for _file in ${BIND_FILES[@]+"${BIND_FILES[@]}"}; do
         echo "Binds file: $_resolved"
     done < "$_file"
 done
+
+# SLURM snapshot directory: written on the host side (started further below), read by the
+# agent. Mounted read-only unless a bind already covers it (e.g. it is inside the workspace).
+if [[ -n "$SLURM_SNAPSHOT_DIR" ]]; then
+    [[ "$SLURM_SNAPSHOT_DIR" == /* ]] || { echo "ERROR: --slurm-snapshot needs an absolute path, got '$SLURM_SNAPSHOT_DIR'" >&2; exit 1; }
+    mkdir -p "$SLURM_SNAPSHOT_DIR" || exit 1
+    SLURM_SNAPSHOT_DIR=$(realpath -- "$SLURM_SNAPSHOT_DIR")
+    _covered=false
+    for _d in "${MOUNTED_DESTS[@]}"; do
+        [[ "$_d" == /home || "$_d" == /tmp ]] && continue   # container-private, not the host's
+        [[ "$SLURM_SNAPSHOT_DIR" == "$_d" || "$SLURM_SNAPSHOT_DIR" == "$_d"/* ]] && _covered=true
+    done
+    if [[ "$_covered" == false ]]; then
+        SING_BINDS+=(--bind "$SLURM_SNAPSHOT_DIR:$SLURM_SNAPSHOT_DIR:ro")
+        MOUNTED_DESTS+=("$SLURM_SNAPSHOT_DIR")
+    fi
+    echo "SLURM snapshot: $SLURM_SNAPSHOT_DIR"
+fi
 
 # Per-session briefing for the agent: the generic text from config/agent-briefing.md
 # plus the actual mount table of this run. Lands in the job scratch, i.e. at
@@ -673,6 +732,28 @@ done
         printf 'Do not start a step that cannot finish in the remaining time; split or checkpoint it\n'
         printf 'instead. In the last %d minutes, start nothing new: commit, write the current state\n' "$_wrap"
         printf 'and next steps to the workspace, and tell the user. Until then, work normally.\n'
+    fi
+    if [[ -n "$SLURM_SNAPSHOT_DIR" ]]; then
+        printf '\n## SLURM snapshot\n\n'
+        printf 'The user'"'"'s SLURM jobs are snapshotted from outside into `%s` every 5 min while\n' "$SLURM_SNAPSHOT_DIR"
+        printf 'this session runs: `squeue.tsv`, `steps.tsv` (step time limits), `sacct.tsv` (last 3 days,\n'
+        printf 'incl. ended jobs and steps), `events.tsv` (state changes) and `status.txt` (time of the\n'
+        printf 'snapshot and any query error). Read-only: it cannot submit or cancel anything.\n'
+    fi
+    if [[ -n "$HOST_SHARED_DIR" && -d "$HOST_SHARED_DIR" ]]; then
+        printf '\n## Shared weights and data\n\n'
+        printf '`%s` (%s) holds one shared copy of model weights, databases and other data;\n' "$HOST_SHARED_DIR" "$SHARED_MODE"
+        printf '`%s/CATALOGUE.md` lists what is there. Before downloading weights or data, or building a\n' "$HOST_SHARED_DIR"
+        printf 'large environment, check the catalogue and the user'"'"'s conda envs, and use what exists.\n'
+        if [[ "$SHARED_MODE" == ro ]]; then
+            printf 'If you create or download something other projects could reuse, do not copy it there\n'
+            printf 'yourself: append a request to `SHARED_REQUESTS.md` in your workspace (path, size, what it\n'
+            printf 'is, source or command that made it, why it is useful) and tell the user. It is copied\n'
+            printf 'over only after the user approves it.\n'
+        else
+            printf 'You may write here, but only items the user approved: copy them in, then update the\n'
+            printf 'catalogue.\n'
+        fi
     fi
 } > "$JOB_TMPDIR/scratch/agent-briefing.md"
 
@@ -739,8 +820,10 @@ else:
     shutil.rmtree(launch, ignore_errors=True)
 PY
 }
+SNAPSHOT_PID=""
+_stop_snapshot() { [[ -n "$SNAPSHOT_PID" ]] && kill "$SNAPSHOT_PID" 2>/dev/null; return 0; }
 # Replaces host-config.sh's EXIT trap, so remove the merged-settings temp file here too.
-trap '_sync_launch_sessions; _cleanup_settings' EXIT
+trap '_stop_snapshot; _sync_launch_sessions; _cleanup_settings' EXIT
 
 # Claude prompts for per-directory workspace trust the first time it starts in a
 # directory (Remote Control has no bypass flag for it at all); trust is keyed by path
@@ -772,6 +855,18 @@ s["skipDangerousModePermissionPrompt"] = True
 json.dump(s, open(settings, "w"), indent=2)
 PY
 echo "Trust:     pre-accepted for ${BIND_DESTS[*]}"
+
+# Host-side SLURM snapshot loop; stopped by the EXIT trap. Its own log goes next to the data.
+if [[ -n "$SLURM_SNAPSHOT_DIR" ]]; then
+    if command -v squeue >/dev/null 2>&1; then
+        "$REPO_DIR/bin/slurm-snapshot" "$SLURM_SNAPSHOT_DIR" >> "$SLURM_SNAPSHOT_DIR/snapshot.log" 2>&1 &
+        SNAPSHOT_PID=$!
+        echo "SLURM snapshot: loop started (pid $SNAPSHOT_PID)"
+    else
+        echo "WARNING: --slurm-snapshot given but squeue is not on PATH here and no usable" >&2
+        echo "         \"slurm_bin_dir\" in the site profile; no snapshots" >&2
+    fi
+fi
 
 NV_FLAG=()
 [[ "$GPU" == true ]] && NV_FLAG=(--nv)
