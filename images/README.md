@@ -95,6 +95,19 @@ Entries before the rename keep their original names: images were `euler-agents-*
 from `euler-agents.def`, with versions in `/etc/euler-agents-versions`. Those images still work;
 no script reads the versions file.
 
+### 2026-11-25 — `hpc-agents-20261125.sif` (Chromium libs, rsync, file; Claude Code 2.1.327)
+
+- **Reason:** headless Chromium (Playwright) failed in every agent with missing system libraries
+  (`libglib-2.0.so.0`, `libcups.so.2`); agents cannot apt-get. `rsync` and `file` were missing too.
+- **Change:** `npx -y playwright install-deps chromium` after the Node install; `rsync`, `file` in the
+  base apt list. No browser in the image: Playwright downloads the matching one into the shared cache.
+  Built on an Euler compute node with `--build-arg CLAUDE_CODE_VERSION` from the host; 0.91 GB
+  (previous image 0.70 GB).
+- **Verified:** `/etc/hpc-agents-versions` reports `claude-code: 2.1.327`, `codex-cli 0.172.0`;
+  `ldd` of the cached `chromium_headless_shell-1254` finds all libraries and it reports
+  `Google Chrome for Testing 158.0.8127.18`; `rsync` and `file` on PATH. A full Playwright
+  screenshot run inside an agent session is not yet tested.
+
 ### 2026-10-01 — `euler-agents-20261001.sif` (Claude Code update to 2.1.286)
 
 - **Reason:** keep the container's Claude Code in step with the updated host CLI (2.1.286).
