@@ -711,7 +711,7 @@ agent home's settings. That gets around a decision your organisation made delibe
 
 | File | Tracked | Holds |
 |---|---|---|
-| `config/settings.json` | yes | committed defaults: image path, workspace dirs, host tool dirs (`conda_envs_dir`, `conda_pkgs_dir`, `pixi_home`, `cache_dir`, `shared_dir`), `agent_home_dir` (where `home-claude/` lives; null = this repo), git identity, SLURM sizes, per-agent model/budget/auth |
+| `config/settings.json` | yes | committed defaults: image path, workspace dirs, host tool dirs (`conda_envs_dir`, `conda_pkgs_dir`, `pixi_home`, `cache_dir`, `shared_dir`), `quota_paths` (Lustre quotas recorded by `--slurm-snapshot`), `agent_home_dir` (where `home-claude/` lives; null = this repo), git identity, SLURM sizes, per-agent model/budget/auth |
 | `config/sites/<site>.json` | yes | cluster profile selected by `"site"`: modules to load, container command, CPU/GPU partitions, GPU request style, max wall time, mail domain, preset overrides. Tweak single keys with `"site_overrides"` in settings |
 | `config/settings.local.json` | no | your overrides; merged over `settings.json` **shallowly** (a top-level key replaces the whole block) |
 | `config/secrets.env` | no | template for credentials |
@@ -730,6 +730,13 @@ the output of read-only queries for your user into `DIR`: `squeue.tsv` (queued a
 and `events.tsv` (one line per job or step state change). `DIR` is mounted read-only unless a
 bind already covers it, and the briefing tells the agent where it is. The loop stops with the
 launch.
+
+With `"quota_paths": ["/cluster/work/<group>", …]` in settings, the loop also writes
+`quota.tsv` once an hour: per path, its Lustre project quota (or the owning group's, when the path
+has no project id) from `lfs quota`: space in kB and number of files, each with soft limit, hard
+limit and grace (`-` while under the soft limit, a `*` after a value that is over it). File-count
+limits matter: above them, writes fail for the whole group with `Disk quota exceeded`.
+Status: parsing tested against a stub `lfs` with Euler's output format; not yet run on Euler.
 
 `DIR` stays small: the snapshot files are overwritten each cycle, and change-log lines older than
 14 days are dropped (`--keep-days`). The script also runs on its own, e.g.
