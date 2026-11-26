@@ -12,12 +12,14 @@ DIR keeps only the current state plus a short change log, so it stays small:
   status.txt   time of the snapshot, host, and the exit code / error of every query
   events.tsv   one line per job or step state change; lines older than --keep-days dropped
   .state.tsv   last seen state per job/step, used to compute events
+  quota.tsv    with --quota PATH (repeatable): Lustre space and file-count quota of each
+               PATH's project (or group), refreshed at most every QUOTA_INTERVAL
 
 Checked on Euler (2026-11-24): every query runs on a login node and inside a job step,
 0.02-2 s each (test_slurm/slurm_snapshot_probe.sh). The loop started by hpc-agent-run
 ran on Euler the same day: snapshots at 5-min intervals, no query errors.
 
-Usage: slurm-snapshot [--once] [--interval SECONDS] [--keep-days N] DIR
+Usage: slurm-snapshot [--once] [--interval SECONDS] [--keep-days N] [--quota PATH ...] DIR
 """
 import argparse
 import datetime
@@ -30,6 +32,9 @@ import time
 
 SACCT_WINDOW = "now-3days"   # how far back sacct.tsv reaches; also bounds its size
 QUERY_TIMEOUT = 60           # seconds per query; a hung slurmdbd must not stall the loop
+QUOTA_INTERVAL = 3600        # seconds between quota queries (quota changes slowly)
+QUOTA_FIELDS = ["time", "path", "kind", "id", "used_kb", "soft_kb", "hard_kb", "grace",
+                "files", "files_soft", "files_hard", "files_grace", "error"]
 
 SQUEUE_FIELDS = ["JobID", "Name", "State", "Elapsed", "TimeLimit", "EndTime",
                  "Nodes", "CPUs", "TRES_per_node", "Reason"]
@@ -94,7 +99,40 @@ def prune_events(path, keep_days, t):
         write_atomic(path, "".join(header + kept))
 
 
-def cycle(out_dir, keep_days, user):
+def lustre_quota(path):
+    """One quota.tsv row for PATH: its Lustre project quota, or the owning group's if the
+    path has no project id. Values as `lfs quota` prints them (kB; a trailing * = over the
+    soft limit); grace is '-' while under the soft limit."""
+    kind, qid = "prj", ""
+    rc, out, err = run(["lfs", "project", "-d", path])
+    if rc == 0 and out.split():
+        qid = out.split()[0]
+    if not qid or qid == "0":
+        kind, qid = "grp", str(os.stat(path).st_gid)
+    rc, out, err = run(["lfs", "quota", f"-{kind[0]}", qid, path])
+    vals = []
+    if rc == 0:
+        toks = out.split()
+        if path in toks[1:]:
+            vals = toks[toks.index(path, 1) + 1:][:8]
+    if len(vals) != 8:
+        return [path, kind, qid] + [""] * 8 + [err or f"exit {rc}, unparsed output"]
+    return [path, kind, qid] + vals + [""]
+
+
+def quotas(out_dir, paths, t):
+    """Refresh quota.tsv when it is older than QUOTA_INTERVAL; returns a status line."""
+    qpath = os.path.join(out_dir, "quota.tsv")
+    if os.path.exists(qpath) and time.time() - os.path.getmtime(qpath) < QUOTA_INTERVAL:
+        return None
+    stamp = t.isoformat(timespec="seconds")
+    table = [[stamp] + lustre_quota(p) for p in paths]
+    write_atomic(qpath, tsv(QUOTA_FIELDS, table))
+    bad = [r[1] for r in table if r[-1]]
+    return f"quota\t{'errors: ' + ', '.join(bad) if bad else 'ok'}"
+
+
+def cycle(out_dir, keep_days, user, quota_paths=()):
     t = now()
     stamp = t.isoformat(timespec="seconds")
     status = [f"time\t{stamp}", f"host\t{socket.gethostname()}", f"user\t{user}"]
@@ -162,6 +200,10 @@ def cycle(out_dir, keep_days, user):
             f.write("".join("\t".join(e) + "\n" for e in events))
     write_atomic(state_path, "".join(f"{k}\t{v}\n" for k, v in sorted(merged.items())))
     prune_events(events_path, keep_days, t)
+    if quota_paths:
+        line = quotas(out_dir, quota_paths, t)
+        if line:
+            status.append(line)
     write_atomic(os.path.join(out_dir, "status.txt"), "\n".join(status) + "\n")
 
 
@@ -173,6 +215,9 @@ def main():
     ap.add_argument("--keep-days", type=float, default=14,
                     help="drop change-log lines older than this (default 14)")
     ap.add_argument("--once", action="store_true", help="take one snapshot and exit")
+    ap.add_argument("--quota", action="append", default=[], metavar="PATH",
+                    help="also record the Lustre quota (space and file count) of PATH's project "
+                         "or group in quota.tsv, hourly; repeatable")
     a = ap.parse_args()
     if a.interval < 60:
         sys.exit("ERROR: --interval below 60 s would poll the scheduler too often")
@@ -180,7 +225,7 @@ def main():
     user = os.environ.get("USER") or getpass.getuser()
     while True:
         try:
-            cycle(a.dir, a.keep_days, user)
+            cycle(a.dir, a.keep_days, user, a.quota)
         except Exception as e:   # keep the loop alive; the error is visible in status.txt
             write_atomic(os.path.join(a.dir, "status.txt"),
                          f"time\t{now().isoformat(timespec='seconds')}\nerror\t{e!r}\n")

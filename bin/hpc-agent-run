@@ -739,6 +739,11 @@ fi
         printf 'this session runs: `squeue.tsv`, `steps.tsv` (step time limits), `sacct.tsv` (last 3 days,\n'
         printf 'incl. ended jobs and steps), `events.tsv` (state changes) and `status.txt` (time of the\n'
         printf 'snapshot and any query error). Read-only: it cannot submit or cancel anything.\n'
+        if [[ -n "$(_setting "'x' if s.get('quota_paths') else ''")" ]]; then
+            printf '`quota.tsv` (hourly) has the storage quotas: space in kB and **number of files**, each\n'
+            printf 'with soft and hard limit and grace (`-` = under the soft limit). Check it before runs\n'
+            printf 'that write many files.\n'
+        fi
     fi
     if [[ -n "$HOST_SHARED_DIR" && -d "$HOST_SHARED_DIR" ]]; then
         printf '\n## Shared weights and data\n\n'
@@ -859,7 +864,11 @@ echo "Trust:     pre-accepted for ${BIND_DESTS[*]}"
 # Host-side SLURM snapshot loop; stopped by the EXIT trap. Its own log goes next to the data.
 if [[ -n "$SLURM_SNAPSHOT_DIR" ]]; then
     if command -v squeue >/dev/null 2>&1; then
-        "$REPO_DIR/bin/slurm-snapshot" "$SLURM_SNAPSHOT_DIR" >> "$SLURM_SNAPSHOT_DIR/snapshot.log" 2>&1 &
+        # quota_paths (settings): Lustre space + file-count quotas recorded hourly in quota.tsv
+        _QUOTA_ARGS=()
+        while IFS= read -r _q; do [[ -n "$_q" ]] && _QUOTA_ARGS+=(--quota "$_q"); done \
+            < <(_setting "'\\n'.join(s.get('quota_paths') or [])")
+        "$REPO_DIR/bin/slurm-snapshot" "${_QUOTA_ARGS[@]}" "$SLURM_SNAPSHOT_DIR" >> "$SLURM_SNAPSHOT_DIR/snapshot.log" 2>&1 &
         SNAPSHOT_PID=$!
         echo "SLURM snapshot: loop started (pid $SNAPSHOT_PID)"
     else
